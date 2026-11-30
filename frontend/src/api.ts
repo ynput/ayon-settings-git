@@ -40,30 +40,34 @@ export async function getHistory(query: HistoryQuery): Promise<HistoryEntry[]> {
   return res.json()
 }
 
-export async function getRevisionYaml(
-  query: HistoryQuery,
-  revision: string,
-): Promise<string> {
-  const params = toQueryString(query)
-  const res = await fetch(`${addonUrl('/diff')}?${params}&revision=${revision}`)
+/** Fetch one file's YAML at a revision from `/diff`. Returns `null` when
+ * the file doesn't exist at that revision (the endpoint 404s) - e.g. the
+ * commit that reset an addon's settings to defaults deleted the file. */
+async function fetchRevisionYaml(params: string, revision: string): Promise<string | null> {
+  const res = await fetch(`${addonUrl('/diff')}?${params}`)
+  if (res.status === 404) {
+    return null
+  }
   if (!res.ok) {
-    throw new Error(`Failed to load revision ${revision}: ${res.status} ${res.statusText}`)
+    throw new Error(`Failed to load revision ${revision.slice(0, 8)}: ${res.status} ${res.statusText}`)
   }
   const data = await res.json()
   return data.yaml as string
 }
 
+export async function getRevisionYaml(
+  query: HistoryQuery,
+  revision: string,
+): Promise<string | null> {
+  return fetchRevisionYaml(`${toQueryString(query)}&revision=${revision}`, revision)
+}
+
 export async function getBundleDefinitionYaml(
   bundleName: string,
   revision: string,
-): Promise<string> {
+): Promise<string | null> {
   const params = new URLSearchParams({ bundle_name: bundleName, revision })
-  const res = await fetch(`${addonUrl('/diff')}?${params.toString()}`)
-  if (!res.ok) {
-    throw new Error(`Failed to load revision ${revision}: ${res.status} ${res.statusText}`)
-  }
-  const data = await res.json()
-  return data.yaml as string
+  return fetchRevisionYaml(params.toString(), revision)
 }
 
 /** Sentinel `addon_name` used by `BundleHistoryEntry.changed` for commits

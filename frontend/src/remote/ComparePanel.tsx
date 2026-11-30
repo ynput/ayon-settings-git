@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
-import ReactDiffViewer from 'react-diff-viewer-continued'
 import { dump } from 'js-yaml'
-import { Button, Dropdown, FormLayout, FormRow, Toolbar } from '@ynput/ayon-react-components'
+import { Button, Dropdown, InputSwitch } from '@ynput/ayon-react-components'
 import { AddonListItem, BundleListItem, getLiveSettings } from '../api'
+import {
+  DiffSection,
+  Field,
+  Message,
+  SegmentedControl,
+  Skeleton,
+  usePersistentState,
+} from './common'
 import '../global.css'
 
 type Kind = 'addon' | 'bundle'
@@ -18,6 +25,8 @@ export interface ComparePanelProps {
   variantOptions: Option[]
   /** Omit for studio-level settings. */
   projectName?: string
+  /** Addon to preselect (e.g. the most recently changed one). */
+  defaultAddon?: string
 }
 
 interface AddonSide {
@@ -31,7 +40,11 @@ interface BundleSide {
 }
 
 interface CompareItem {
+  /** Stable id, also the anchor target of the summary bar's links. */
+  key: string
   label: string
+  /** Which side doesn't have this addon at all (bundle compare). */
+  missing?: 'left' | 'right'
   oldYaml: string
   newYaml: string
   leftTitle: string
@@ -81,6 +94,7 @@ async function compareAddonSides(
   ])
   return [
     {
+      key: addonName,
       label: addonName,
       oldYaml,
       newYaml,
@@ -96,9 +110,12 @@ async function compareBundleSides(
   rightBundle: BundleListItem,
   rightVariant: string,
   projectName: string | undefined,
+  addonTitle: (addonName: string) => string,
+  onProgress: (done: number, total: number) => void,
 ): Promise<CompareItem[]> {
   const pins: CompareItem = {
-    label: 'bundle pins',
+    key: '__bundle__',
+    label: 'Bundle pins',
     oldYaml: toYaml(leftBundle.addons),
     newYaml: toYaml(rightBundle.addons),
     leftTitle: leftBundle.name,
@@ -109,6 +126,8 @@ async function compareBundleSides(
     new Set([...Object.keys(leftBundle.addons), ...Object.keys(rightBundle.addons)]),
   ).sort()
 
+  let done = 0
+  onProgress(0, addonNames.length)
   const addonItems = await Promise.all(
     addonNames.map(async (addonName): Promise<CompareItem> => {
       const leftVersion = leftBundle.addons[addonName] ?? null
@@ -124,8 +143,12 @@ async function compareBundleSides(
           : null,
       ])
 
+      done += 1
+      onProgress(done, addonNames.length)
       return {
-        label: addonName,
+        key: addonName,
+        label: addonTitle(addonName),
+        missing: !leftVersion ? 'left' : !rightVersion ? 'right' : undefined,
         oldYaml,
         newYaml: newYaml ?? (rightVersion ? oldYaml : ''),
         leftTitle: leftVersion
@@ -146,11 +169,16 @@ export default function ComparePanel({
   bundles,
   variantOptions,
   projectName,
+  defaultAddon,
 }: ComparePanelProps) {
-  const [kind, setKind] = useState<Kind>('addon')
-  const [hideUnchanged, setHideUnchanged] = useState(true)
+  const [kind, setKind] = usePersistentState<Kind>('compareKind', 'addon')
+  const [hideUnchanged, setHideUnchanged] = usePersistentState('hideUnchanged', true)
 
-  const [addonName, setAddonName] = useState(addons[0]?.name ?? '')
+  const [addonName, setAddonName] = useState(
+    defaultAddon && addons.some((addon) => addon.name === defaultAddon)
+      ? defaultAddon
+      : (addons[0]?.name ?? ''),
+  )
   const versions = useMemo(
     () => addons.find((addon) => addon.name === addonName)?.versions ?? [],
     [addons, addonName],
@@ -163,9 +191,19 @@ export default function ComparePanel({
   useEffect(() => {
     if (versions.length === 0) return
     const latest = versions[versions.length - 1]
-    const previous = versions[versions.length - 2] ?? latest
-    setLeftAddon((side) => (versions.includes(side.version) ? side : { ...side, version: previous }))
-    setRightAddon((side) => (versions.includes(side.version) ? side : { ...side, version: latest }))
+    const previous = versions[versions.length - 2]
+    // With a single version, comparing it to itself is pointless -
+    // compare its production and staging settings instead.
+    setLeftAddon((side) =>
+      versions.includes(side.version)
+        ? side
+        : { version: previous ?? latest, variant: 'production' },
+    )
+    setRightAddon((side) =>
+      versions.includes(side.version)
+        ? side
+        : { version: latest, variant: previous ? 'production' : 'staging' },
+    )
   }, [versions])
 
   const [leftBundle, setLeftBundle] = useState<BundleSide>(() => {
@@ -173,13 +211,22 @@ export default function ComparePanel({
     return { bundleName: bundle?.name ?? '', variant: bundleVariant(bundle) }
   })
   const [rightBundle, setRightBundle] = useState<BundleSide>(() => {
+    // Prefer a staging bundle that differs from production; otherwise the
+    // newest other non-dev bundle (the API lists newest first), so the
+    // default comparison isn't a bundle against itself.
+    const production = bundles.find((b) => b.isProduction)
+    const others = bundles.filter((b) => b !== production)
     const bundle =
-      bundles.find((b) => b.isStaging) ?? bundles.find((b) => !b.isProduction) ?? bundles[0]
+      others.find((b) => b.isStaging) ??
+      others.find((b) => !b.isDev) ??
+      others[0] ??
+      bundles[0]
     return { bundleName: bundle?.name ?? '', variant: bundleVariant(bundle) }
   })
 
   const [items, setItems] = useState<CompareItem[] | null>(null)
   const [loading, setLoading] = useState(false)
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -199,6 +246,10 @@ export default function ComparePanel({
           right,
           rightBundle.variant,
           projectName,
+          (name) => addons.find((addon) => addon.name === name)?.title ?? name,
+          (done, total) => {
+            if (!cancelled) setProgress({ done, total })
+          },
         )
       }
     }
@@ -209,6 +260,7 @@ export default function ComparePanel({
     }
 
     setLoading(true)
+    setProgress(null)
     request
       .then((result) => {
         if (!cancelled) setItems(result)
@@ -220,7 +272,17 @@ export default function ComparePanel({
     return () => {
       cancelled = true
     }
-  }, [kind, addonName, leftAddon, rightAddon, leftBundle, rightBundle, bundles, projectName])
+  }, [kind, addonName, leftAddon, rightAddon, leftBundle, rightBundle, bundles, addons, projectName])
+
+  const swapSides = () => {
+    if (kind === 'addon') {
+      setLeftAddon(rightAddon)
+      setRightAddon(leftAddon)
+    } else {
+      setLeftBundle(rightBundle)
+      setRightBundle(leftBundle)
+    }
+  }
 
   const versionOptions = versions.map((version) => ({ value: version, label: version }))
   const bundleOptions = bundles.map((bundle) => ({
@@ -239,24 +301,24 @@ export default function ComparePanel({
     side: AddonSide,
     setSide: (side: AddonSide) => void,
   ) => (
-    <FormLayout className="settings-git-compare-side">
-      <div className="revision-message">{title}</div>
-      <FormRow label="Version">
+    <div className="settings-git-compare-side">
+      <div className="settings-git-section-title">{title}</div>
+      <Field label="Version">
         <Dropdown
           value={side.version ? [side.version] : []}
           options={versionOptions}
           disabled={versions.length === 0}
           onChange={(added) => setSide({ ...side, version: added[0] ?? '' })}
         />
-      </FormRow>
-      <FormRow label="Variant">
+      </Field>
+      <Field label="Variant">
         <Dropdown
           value={[side.variant]}
           options={variantOptions}
           onChange={(added) => setSide({ ...side, variant: added[0] ?? 'production' })}
         />
-      </FormRow>
-    </FormLayout>
+      </Field>
+    </div>
   )
 
   const renderBundleSide = (
@@ -264,9 +326,9 @@ export default function ComparePanel({
     side: BundleSide,
     setSide: (side: BundleSide) => void,
   ) => (
-    <FormLayout className="settings-git-compare-side">
-      <div className="revision-message">{title}</div>
-      <FormRow label="Bundle">
+    <div className="settings-git-compare-side">
+      <div className="settings-git-section-title">{title}</div>
+      <Field label="Bundle">
         <Dropdown
           value={side.bundleName ? [side.bundleName] : []}
           options={bundleOptions}
@@ -277,58 +339,67 @@ export default function ComparePanel({
             setSide({ bundleName, variant: bundleVariant(bundle) })
           }}
         />
-      </FormRow>
-      <FormRow label="Variant">
+      </Field>
+      <Field label="Variant">
         <Dropdown
           value={[side.variant]}
           options={variantOptions}
           onChange={(added) => setSide({ ...side, variant: added[0] ?? 'production' })}
         />
-      </FormRow>
-    </FormLayout>
+      </Field>
+    </div>
   )
 
-  const unchangedCount = items?.filter((item) => item.oldYaml === item.newYaml).length ?? 0
-  const visibleItems =
-    items?.filter((item) => !hideUnchanged || item.oldYaml !== item.newYaml) ?? []
+  const changedItems = items?.filter((item) => item.oldYaml !== item.newYaml) ?? []
+  const changedCount = changedItems.length
+  const unchangedCount = (items?.length ?? 0) - changedCount
+  const visibleItems = hideUnchanged ? changedItems : (items ?? [])
 
   return (
     <div className="settings-git-compare">
-      <Toolbar style={{ flexWrap: 'wrap' }}>
-        <Button variant={kind === 'addon' ? 'filled' : 'text'} onClick={() => setKind('addon')}>
-          Addon
-        </Button>
-        <Button variant={kind === 'bundle' ? 'filled' : 'text'} onClick={() => setKind('bundle')}>
-          Bundle
-        </Button>
+      <div className="settings-git-filters">
+        <SegmentedControl<Kind>
+          size="small"
+          value={kind}
+          onChange={setKind}
+          options={[
+            { value: 'addon', label: 'Addon versions' },
+            { value: 'bundle', label: 'Bundles' },
+          ]}
+        />
         {kind === 'addon' && (
-          <FormRow label="Addon name">
+          <Field label="Addon">
             <Dropdown
               value={addonName ? [addonName] : []}
               options={addons}
               dataKey="name"
               labelKey="title"
+              search
               onChange={(added) => setAddonName(added[0] ?? '')}
             />
-          </FormRow>
+          </Field>
         )}
-        <Button
-          variant={hideUnchanged ? 'filled' : 'text'}
-          onClick={() => setHideUnchanged((value) => !value)}
-        >
-          Hide unchanged
-        </Button>
-      </Toolbar>
+        <label className="filter-field filter-switch">
+          <InputSwitch
+            checked={hideUnchanged}
+            compact
+            onChange={() => setHideUnchanged(!hideUnchanged)}
+          />
+          <span className="filter-label">Hide unchanged</span>
+        </label>
+      </div>
 
       <div className="settings-git-compare-sides">
         {kind === 'addon' ? (
           <>
             {renderAddonSide('Left', leftAddon, setLeftAddon)}
+            <SwapButton onClick={swapSides} />
             {renderAddonSide('Right', rightAddon, setRightAddon)}
           </>
         ) : (
           <>
             {renderBundleSide('Left', leftBundle, setLeftBundle)}
+            <SwapButton onClick={swapSides} />
             {renderBundleSide('Right', rightBundle, setRightBundle)}
           </>
         )}
@@ -336,38 +407,75 @@ export default function ComparePanel({
 
       <div className="settings-git-diff">
         {loading ? (
-          <div className="settings-git-loading">Loading settings…</div>
+          <Skeleton
+            rows={10}
+            label={
+              progress && progress.total > 1
+                ? `Loading settings… ${progress.done} / ${progress.total} addons`
+                : 'Loading settings…'
+            }
+          />
         ) : !items ? (
-          <div className="settings-git-empty">Pick both sides to compare.</div>
+          <Message>Pick both sides to compare.</Message>
         ) : (
           <>
-            {hideUnchanged && unchangedCount > 0 && (
-              <div className="revision-meta" style={{ marginBottom: 8 }}>
-                {unchangedCount} identical {unchangedCount === 1 ? 'item' : 'items'} hidden
+            {items.length > 1 && (
+              <div className="compare-summary">
+                <span>
+                  <b>{changedCount}</b> differing · {unchangedCount} identical
+                  {hideUnchanged && unchangedCount > 0 ? ' (hidden)' : ''}
+                </span>
+                {changedItems.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className="revision-chip summary-link"
+                    onClick={() =>
+                      document
+                        .getElementById(`compare-${item.key}`)
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
             )}
             {visibleItems.length === 0 ? (
-              <div className="settings-git-empty">Both sides are identical.</div>
+              <Message>Both sides are identical.</Message>
             ) : (
               visibleItems.map((item) => (
-                <div key={item.label} style={{ marginBottom: 16 }}>
-                  <div className="revision-meta">{item.label}</div>
-                  <ReactDiffViewer
-                    oldValue={item.oldYaml}
-                    newValue={item.newYaml}
-                    splitView
-                    leftTitle={item.leftTitle}
-                    rightTitle={item.rightTitle}
-                    useDarkTheme={
-                      window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
-                    }
-                  />
-                </div>
+                <DiffSection
+                  key={item.key}
+                  id={`compare-${item.key}`}
+                  label={item.label}
+                  badges={
+                    item.missing && (
+                      <span className="revision-chip revision-chip-reset">
+                        not in {item.missing} bundle
+                      </span>
+                    )
+                  }
+                  left={{ yaml: item.oldYaml, title: item.leftTitle }}
+                  right={{ yaml: item.newYaml, title: item.rightTitle }}
+                />
               ))
             )}
           </>
         )}
       </div>
     </div>
+  )
+}
+
+function SwapButton({ onClick }: { onClick: () => void }) {
+  return (
+    <Button
+      className="compare-swap"
+      icon="swap_horiz"
+      variant="text"
+      title="Swap left and right"
+      onClick={onClick}
+    />
   )
 }
