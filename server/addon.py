@@ -10,6 +10,7 @@ from ayon_server.entities import UserEntity
 from ayon_server.exceptions import AyonException, ForbiddenException
 from fastapi import APIRouter, Request, Response, WebSocket
 
+from .mcp_tools import mcp_tools_manifest
 from .settings import SettingsGitSettings
 from .tunnel import (
     CLOSE_FORBIDDEN,
@@ -57,6 +58,19 @@ async def _authenticate_service(websocket: WebSocket) -> str:
     return user.name
 
 
+def _get_mcp_tools(user: CurrentUser) -> dict[str, Any]:  # ruff: ignore[unused-function-argument]
+    """Return the tools ayon-mcp exposes for this addon.
+
+    Any logged-in user may read the manifest; the tools' endpoints do
+    their own manager check.
+
+    Returns:
+        The tool manifest (`namespace` and `tools`).
+
+    """
+    return mcp_tools_manifest()
+
+
 class SettingsGitAddon(BaseServerAddon):
     """Mirrors AYON settings into a git repository for history/diff/backup.
 
@@ -97,6 +111,13 @@ class SettingsGitAddon(BaseServerAddon):
                 methods=["GET"],
                 description=description,
             )
+        # Tool manifest discovered by the ayon-mcp addon.
+        router.add_api_route(
+            "/mcp/tools",
+            _get_mcp_tools,
+            methods=["GET"],
+            description="MCP tool manifest for the ayon-mcp addon",
+        )
         self.add_router(router)
 
     def _forward_to(

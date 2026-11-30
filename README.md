@@ -96,6 +96,25 @@ through the tunnel and streams the answer back. When the service isn't
 connected, the endpoints answer `503 Settings Git service is not
 connected`.
 
+#### MCP tools
+
+The addon also serves `GET /mcp/tools`, the manifest the `ayon-mcp`
+addon reads to discover addon tools (`server/mcp_tools.py`). It exposes
+the three read endpoints as read-only tools in `ayon-mcp`'s catalog:
+
+| Tool | Endpoint |
+| --- | --- |
+| `settings_git_get_settings_history` | `/history` |
+| `settings_git_get_settings_at_revision` | `/diff` |
+| `settings_git_get_bundle_history` | `/bundle_history` |
+
+Calls run as the calling user, so the manager-only check above applies.
+Reading or writing live settings is already covered by `ayon-mcp`'s
+built-in `get_addon_settings` / `set_addon_settings` tools.
+`tests/test_mcp_tools.py` checks the manifest against the service's
+routes and, when `ayon-mcp` is checked out next to this repo with its
+dependencies importable, against its manifest parser.
+
 The tunnel (`server/tunnel/`, `services/git-settings/worker/tunnel.py`)
 is copied from the `ayon-mcp` addon. `protocol.py` is byte for byte the
 same as there (`tests/test_tunnel.py` checks it). A service's WebSocket
