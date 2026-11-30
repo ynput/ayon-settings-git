@@ -8,3 +8,34 @@ wheels/
 
 # Virtual environments
 .venv
+venv/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Addon package output (create_package.py)
+package/
+
+# Frontend build artifacts
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Local env / secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
